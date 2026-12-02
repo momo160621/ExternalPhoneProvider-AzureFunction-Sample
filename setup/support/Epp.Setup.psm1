@@ -142,8 +142,8 @@ function Read-EppInput {
                     if ($Value -cnotmatch '^[a-z][a-z0-9]+$') { throw 'Use an Azure region name such as westus2.' }
                 }
                 'Prefix' {
-                    if ($Value -cnotmatch '^[a-z][a-z0-9]{1,7}$') {
-                        throw 'Use 2-8 lowercase letters or digits, starting with a letter (for example contoso).'
+                    if ($Value.Length -gt 21 -or $Value -cnotmatch '^[a-z][a-z0-9]*(-[a-z0-9]+)*$') {
+                        throw 'Use up to 21 lowercase letters, digits or single hyphens, starting with a letter (for example sec-soprano-prd-cc).'
                     }
                 }
                 'PackageUrl' {
@@ -577,27 +577,27 @@ function Initialize-EppProviderSecrets {
 function Get-EppResourceNames {
     param([string] $SubscriptionId, [string] $ApplicationId, [string] $ResourcePrefix, [switch] $PendingApplication)
 
-    if ($ResourcePrefix -cnotmatch '^[a-z][a-z0-9]{1,7}$') { throw 'ResourcePrefix must be 2-8 lowercase letters/digits, starting with a letter.' }
+    if ($ResourcePrefix.Length -gt 21 -or $ResourcePrefix -cnotmatch '^[a-z][a-z0-9]*(-[a-z0-9]+)*$') {
+        throw 'ResourcePrefix must be at most 21 lowercase letters/digits/hyphens, starting with a letter (for example sec-soprano-prd-cc).'
+    }
     $SubscriptionId = ConvertTo-EppGuid $SubscriptionId
     if ($PendingApplication) {
         if ($ApplicationId) { throw 'Pending application names cannot include an application client ID.' }
-        $suffix = '<app-id-hash>'
     }
     else {
-        $seed = "$SubscriptionId|$(ConvertTo-EppGuid $ApplicationId)|$ResourcePrefix"
-        $sha = [Security.Cryptography.SHA256]::Create()
-        try { $suffix = ([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($seed))) -replace '-', '').Substring(0, 8).ToLowerInvariant() }
-        finally { $sha.Dispose() }
+        $null = ConvertTo-EppGuid $ApplicationId
     }
+    # Naming convention: <type>-<token>, token = sec-soprano-<env>-<region> (for example sec-soprano-prd-cc).
+    $compact = $ResourcePrefix -replace '-', ''
     return [ordered]@{
-        resourceGroup = "$ResourcePrefix-epp-rg-$suffix"
-        functionApp = "$ResourcePrefix-epp-func-$suffix"
-        storageAccount = "${ResourcePrefix}eppsa$suffix"
-        keyVault = "$ResourcePrefix-epp-kv-$suffix"
-        hostingPlan = "$ResourcePrefix-epp-plan-$suffix"
-        logAnalytics = "$ResourcePrefix-epp-logs-$suffix"
-        applicationInsights = "$ResourcePrefix-epp-insights-$suffix"
-        outboundIdentity = "$ResourcePrefix-epp-outbound-$suffix"
+        resourceGroup = "rg-$ResourcePrefix"
+        functionApp = "func-$ResourcePrefix"
+        storageAccount = "stc$compact"
+        keyVault = "kv-$ResourcePrefix"
+        hostingPlan = "plan-$ResourcePrefix"
+        logAnalytics = "law-$ResourcePrefix"
+        applicationInsights = "appins-$ResourcePrefix"
+        outboundIdentity = "uai-$ResourcePrefix"
     }
 }
 
@@ -1674,8 +1674,7 @@ function Show-EppPlan {
     Get-EppResourceRows -Names $Names -ServicePlan $Inputs.ServicePlan -OAuth:($ProviderConfiguration.AuthenticationMode -eq 'oauth') |
         Format-Table Resource, Name, Description -AutoSize | Out-String -Width 240 | Write-Host
     if ($Inputs['NewApplicationDisplayName'] -and -not $Inputs['ApplicationId']) {
-        Write-Host '  - <app-id-hash> is a name placeholder, not an actual resource name. The new client ID determines the eight-character suffix after approval.'
-        Write-Host '  - Final resource names and ownership are checked before Azure resource deployment. Reruns use the new client ID and this same prefix.'
+        Write-Host '  - Final resource names and ownership are checked before Azure resource deployment. Reruns use the new client ID and this same naming token.'
     }
     Write-Host '  - Required Azure resource providers are checked before deployment; existing registrations are reused.'
     $Context.ResourceProviders | Select-Object Namespace, RegistrationState | Format-Table -AutoSize | Out-String -Width 200 | Write-Host
@@ -2947,7 +2946,7 @@ function Invoke-EppSetup {
         JavaScript by default, without a prompt. Use csharp or python to select another language.
         The legacy dotnet value remains supported for C#.
     .PARAMETER ResourcePrefix
-        Interactive resource-name prefix, defaulting to epp on Enter. Required noninteractively.
+        Resource naming token (up to 21 chars, for example sec-soprano-prd-cc) producing rg-<token>, func-<token>, st<token without hyphens>, kv-<token>, ... Required.
     .PARAMETER PackageReleaseTag
         Latest stable package release by default. Supply an epp-packages-<run>-<attempt> tag
         to pin a reviewed Function release.
@@ -3103,7 +3102,7 @@ function Invoke-EppSetup {
         $plan = Get-EppServicePlan -ServicePlan $ServicePlan -NonInteractive:$NonInteractive
         $inputs.ServicePlan = $plan.id
         $inputs.ResourcePrefix = Read-EppInput ResourcePrefix $ResourcePrefix -Kind Prefix `
-            -PromptName 'Resource name prefix' -DefaultValue 'epp' -NonInteractive:$NonInteractive
+            -PromptName 'Resource naming token' -Hint 'for example sec-soprano-prd-cc' -NonInteractive:$NonInteractive
         $names = Get-EppResourceNames -SubscriptionId $inputs.SubscriptionId -ApplicationId $inputs.ApplicationId `
             -ResourcePrefix $inputs.ResourcePrefix -PendingApplication:([bool]$inputs['NewApplicationDisplayName'])
 
